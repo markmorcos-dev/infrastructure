@@ -69,6 +69,73 @@
       "type": "string",
       "description": "Immutable image tag for this release's own ghcr.io images (set by scripts/deploy.sh to <namespace>-<git sha>). Ignored for services that set `tag`."
     },
+    "defaults": {
+      "type": "object",
+      "description": "Secure defaults applied to hardened services (see values.yaml)."
+    },
+    "sizes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      },
+      "description": "Resource presets for services[].size."
+    },
+    "dataHost": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "CIDRs of the data host (targets with dataHost: true)."
+    },
+    "privateCIDRs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Excluded from `internet` targets."
+    },
+    "egressTargets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "dataHost": {
+            "type": "boolean"
+          },
+          "cidrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "internet": {
+            "type": "boolean"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 1
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "TCP",
+              "UDP"
+            ]
+          }
+        },
+        "required": [
+          "ports"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Named egress targets for services[].egress. Apps add their own here."
+    },
     "crons": {
       "type": "array",
       "description": "CronJobs owned by this app, rendered as <namespace>-<name>-cronjob. Keeps schedules in the app's own deployment.yaml instead of raw manifests in k8s/. Typical use: curl-poke an in-cluster service endpoint with a bearer from a secret, where the endpoint does the real work idempotently.",
@@ -212,6 +279,74 @@
             "minimum": 1,
             "maximum": 65535,
             "description": "Port exposed by the service"
+          },
+          "hardened": {
+            "type": "boolean",
+            "default": true,
+            "description": "Apply the chart's secure defaults (values.yaml `defaults`): non-root uid 1001, read-only root filesystem, no privilege escalation, all capabilities dropped, seccomp RuntimeDefault, writable /tmp, a resource preset, no service-account token, and egress default-deny (DNS plus `egress`). Set false for images that need root or a writable root filesystem."
+          },
+          "size": {
+            "type": "string",
+            "description": "Resource preset from values.yaml `sizes` (small | medium | large, or one the app defines). An explicit `resources` wins. Defaults to `defaults.size` when hardened."
+          },
+          "writable": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Extra writable paths as emptyDirs, path -> sizeLimit, e.g. {\"/app/.next/cache\": \"256Mi\"}. /tmp is added automatically when hardened. Paths already mounted by `volumes` are skipped."
+          },
+          "serviceAccountToken": {
+            "type": "boolean",
+            "description": "Mount the service-account token. Defaults to false when hardened, or true when `serviceAccountName` is set. Same as automountServiceAccountToken, which wins if both are set."
+          },
+          "automountServiceAccountToken": {
+            "type": "boolean"
+          },
+          "podSecurityContext": {
+            "type": "object",
+            "description": "Pod securityContext. When hardened, overlaid key by key on defaults.podSecurityContext."
+          },
+          "securityContext": {
+            "type": "object",
+            "description": "Container securityContext. When hardened, overlaid key by key on defaults.securityContext."
+          },
+          "egress": {
+            "type": "array",
+            "description": "Allowed outbound destinations (egress is default-deny when hardened; DNS is always allowed). Each entry is a target name from `egressTargets` (postgres, redis, mongo, minio, kubernetes-api, internet, http, or one the app defines), or {app: <namespace>, port: 3000} for an in-cluster app.",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "app": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "integer"
+                    },
+                    "protocol": {
+                      "type": "string",
+                      "enum": [
+                        "TCP",
+                        "UDP"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "networkPolicy": {
+            "type": "object",
+            "description": "Raw NetworkPolicy parts: `egress` rules are appended after the named ones; `ingress` and `podSelector` pass through."
           },
           "replicas": {
             "type": "integer",

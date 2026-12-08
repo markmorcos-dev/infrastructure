@@ -40,3 +40,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - run: bash scripts/tests/deploy-image-tag.test.sh
+
+  chart-defaults:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: python3 -c 'import yaml' || pip install pyyaml
+      - run: bash scripts/tests/chart-defaults.test.sh
