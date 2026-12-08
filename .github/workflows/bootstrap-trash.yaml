@@ -18,7 +18,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash scripts/tests/bootstrap-trash-secrets.test.sh
 
   bootstrap:
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Configure VPN
-        uses: tailscale/github-action@v3
+        uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TAILSCALE_CLIENT_ID }}
           oauth-secret: ${{ secrets.TAILSCALE_CLIENT_SECRET }}
@@ -39,7 +39,7 @@ jobs:
           chmod 600 ~/.kube/config
 
       - name: Checkout infrastructure
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Create or update trash/app-secrets
         run: bash scripts/bootstrap-trash-secrets.sh
