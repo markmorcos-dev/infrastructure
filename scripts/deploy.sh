@@ -166,6 +166,21 @@ ensure_pull_secret() {
   log "🔑 ensured ghcr-pull secret in $ns"
 }
 
+# Immutable image tag for this deploy: <namespace>-<version>, matching build.sh.
+# Empty (falls back to the chart default <namespace>-latest) when there is no
+# version or it is literally "latest" (build.sh's default).
+image_tag_for() {
+  local ns=$1 version=${2:-}
+  if [[ -z "$version" || "$version" == "latest" ]]; then
+    return 0
+  fi
+  if [[ ! "$version" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    log "❌ Invalid DEPLOYMENT_VERSION '$version'" >&2
+    return 1
+  fi
+  printf '%s-%s' "$ns" "$version"
+}
+
 # Execute a command with proper error handling
 run_command() {
   log "▶️  ${*}"
@@ -222,6 +237,15 @@ main() {
     --history-max=3
   )
 
+  # Deploy the immutable <namespace>-<version> tag build.sh just pushed, not the
+  # reused <namespace>-latest. Charts < 0.13.0 ignore the value (no schema field).
+  local image_tag
+  image_tag=$(image_tag_for "$namespace" "${DEPLOYMENT_VERSION:-}")
+  if [[ -n "$image_tag" ]]; then
+    log "🏷️  Image tag $image_tag"
+    helm_args+=(--set-string "imageTag=$image_tag")
+  fi
+
   if [[ "$dry_run" == "true" ]]; then
     helm_args+=("--dry-run")
   fi
@@ -234,4 +258,7 @@ main() {
   fi
 }
 
-main "$@"
+# Sourcing (tests) defines the functions without running a deploy.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

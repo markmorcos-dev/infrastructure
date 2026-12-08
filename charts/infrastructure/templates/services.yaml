@@ -11,7 +11,8 @@ metadata:
   name: {{ $resourceName }}-deployment
   namespace: {{ $.Values.namespace }}
 spec:
-  replicas: {{ .replicas | default 1 }}
+  {{- /* hasKey, not `default`: `default` treats 0 as unset, so replicas: 0 (scale to zero via git) would deploy 1. */}}
+  replicas: {{ if hasKey . "replicas" }}{{ .replicas }}{{ else }}1{{ end }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -66,8 +67,17 @@ spec:
 {{- end }}
       containers:
         - name: {{ .name }}
-          image: "{{ .image }}:{{ .tag | default (printf "%s-latest" $.Values.namespace) }}"
-          imagePullPolicy: {{ .pullPolicy | default "Always" }}
+{{- /*
+  Tag precedence: services[].tag > top-level imageTag (set by deploy.sh to the
+  immutable <ns>-<sha> tag that build.sh pushed; only for our own ghcr.io images)
+  > the mutable <ns>-latest. A pinned tag pulls IfNotPresent; <ns>-latest keeps Always.
+*/}}
+{{- $tag := .tag }}
+{{- if and (not $tag) $.Values.imageTag (hasPrefix "ghcr.io/" .image) }}
+{{- $tag = $.Values.imageTag }}
+{{- end }}
+          image: "{{ .image }}:{{ $tag | default (printf "%s-latest" $.Values.namespace) }}"
+          imagePullPolicy: {{ .pullPolicy | default (ternary "IfNotPresent" "Always" (not (empty $tag))) }}
 {{- if .securityContext }}
           securityContext:
 {{ toYaml .securityContext | indent 12 }}
