@@ -5,3 +5,73 @@ project: "infrastructure"
 services: []
 
 jobs: []
+
+# ---------------------------------------------------------------------------
+# Secure defaults for services[] (chart >= 0.14.0)
+#
+# Every service gets these unless it sets `hardened: false`. Anything a service
+# sets explicitly wins, key by key (e.g. podSecurityContext.runAsUser: 1000
+# keeps the rest of the defaults).
+# ---------------------------------------------------------------------------
+defaults:
+  # Resource preset used when a service sets neither `resources` nor `size`.
+  size: small
+  # /tmp is always writable (emptyDir); the root filesystem is read-only.
+  tmpSize: 64Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    privileged: false
+    capabilities:
+      drop: [ALL]
+
+# `size:` presets. An explicit `resources:` on a service wins.
+sizes:
+  small:
+    requests: { cpu: 25m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 384Mi }
+  medium:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { cpu: "1", memory: 768Mi }
+  large:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+# The M720q: data services (data/* ExternalName targets) and the k3s node.
+dataHost:
+  - 100.86.224.60/32    # Tailscale
+  - 192.168.188.102/32  # LAN
+
+# Never reachable through an `internet` target: cluster, LAN, Tailscale,
+# link-local (cloud metadata) and loopback.
+privateCIDRs:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 100.64.0.0/10
+  - 169.254.0.0/16
+  - 127.0.0.0/8
+
+# Named egress targets for services[].egress. An app adds its own at the top
+# level of its values file (maps merge), e.g.
+#   egressTargets:
+#     smtp: { internet: true, ports: [587] }
+# Fields: dataHost (bool, the IPs above), cidrs (list), internet (bool: any
+# public IP), namespace (in-cluster), ports (list), protocol (default TCP).
+egressTargets:
+  postgres: { dataHost: true, ports: [5432] }
+  redis: { dataHost: true, ports: [6379] }
+  mongo: { dataHost: true, ports: [27017] }
+  minio: { dataHost: true, ports: [9000] }
+  # The kubernetes.default Service (10.43.0.1:443) is DNATed to the node's
+  # apiserver on :6443, so the policy has to allow the node IP.
+  kubernetes-api: { dataHost: true, ports: [6443] }
+  internet: { internet: true, ports: [443] }
+  http: { internet: true, ports: [80] }

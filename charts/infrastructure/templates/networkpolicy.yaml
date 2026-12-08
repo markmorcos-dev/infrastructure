@@ -1,5 +1,55 @@
+{{- /*
+  One NetworkPolicy per service. Hardened services (the default) are egress
+  default-deny: DNS is always allowed, plus each named `egress:` target
+  (values.yaml `egressTargets`, or `{app: <namespace>, port: 3000}` for an
+  in-cluster app), plus any raw `networkPolicy.egress` rules, appended last.
+  `networkPolicy.ingress` and `networkPolicy.podSelector` pass through.
+*/}}
 {{- range .Values.services }}
-{{- if .networkPolicy }}
+{{- $svc := . }}
+{{- $hardened := include "infra.hardened" . }}
+{{- $np := .networkPolicy | default dict }}
+{{- $managed := or $hardened .egress }}
+{{- $rules := list }}
+{{- if $managed }}
+{{- /* Parsed from YAML so its number types match rules written in values (for uniq below). */}}
+{{- $dns := `
+- to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+` | fromYamlArray }}
+{{- $rules = concat $rules $dns }}
+{{- range $item := ($svc.egress | default list) }}
+{{- if kindIs "string" $item }}
+{{- $t := get $.Values.egressTargets $item }}
+{{- if not $t }}
+{{- fail (printf "service %s: unknown egress target %q (built in: %s; add others under egressTargets)" $svc.name $item (keys $.Values.egressTargets | sortAlpha | join ", ")) }}
+{{- end }}
+{{- $rules = concat $rules (include "infra.egressRule" (dict "t" $t "root" $ "svc" $svc.name "name" $item) | fromYamlArray) }}
+{{- else if kindIs "map" $item }}
+{{- $ns := $item.app | default $item.namespace }}
+{{- if not $ns }}
+{{- fail (printf "service %s: egress entry %v needs `app:` (or `namespace:`)" $svc.name $item) }}
+{{- end }}
+{{- $t := dict "namespace" $ns "ports" (list ($item.port | default 3000)) "protocol" ($item.protocol | default "TCP") }}
+{{- $rules = concat $rules (include "infra.egressRule" (dict "t" $t "root" $ "svc" $svc.name "name" $ns) | fromYamlArray) }}
+{{- else }}
+{{- fail (printf "service %s: egress entries are target names or {app, port} maps" $svc.name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Raw rules last; uniq drops exact duplicates (e.g. a hand-written DNS rule). */}}
+{{- $rules = concat $rules ($np.egress | default list) | uniq }}
+{{- if or $managed $np.egress $np.ingress }}
 {{- $resourceName := printf "%s-%s" $.Values.namespace .name }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -10,26 +60,26 @@ metadata:
 spec:
   # Defaults to this service's own pods; override with .networkPolicy.podSelector.
   podSelector:
-{{- if .networkPolicy.podSelector }}
-{{ toYaml .networkPolicy.podSelector | indent 4 }}
+{{- if $np.podSelector }}
+{{ toYaml $np.podSelector | indent 4 }}
 {{- else }}
     matchLabels:
       app: {{ $resourceName }}
 {{- end }}
   policyTypes:
-{{- if .networkPolicy.ingress }}
+{{- if $np.ingress }}
     - Ingress
 {{- end }}
-{{- if .networkPolicy.egress }}
+{{- if or $managed $np.egress }}
     - Egress
 {{- end }}
-{{- if .networkPolicy.ingress }}
+{{- if $np.ingress }}
   ingress:
-{{ toYaml .networkPolicy.ingress | indent 4 }}
+{{ toYaml $np.ingress | indent 4 }}
 {{- end }}
-{{- if .networkPolicy.egress }}
+{{- if or $managed $np.egress }}
   egress:
-{{ toYaml .networkPolicy.egress | indent 4 }}
+{{ toYaml $rules | indent 4 }}
 {{- end }}
 {{- end }}
 {{- end }}

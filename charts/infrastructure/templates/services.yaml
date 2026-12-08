@@ -4,6 +4,56 @@
 {{- if and (not .ports) .port }}
 {{- $ports = list (dict "port" .port) }}
 {{- end }}
+{{- /*
+  Secure defaults (values.yaml `defaults`), unless `hardened: false`. Explicit
+  service keys win key by key: podSecurityContext/securityContext are overlaid
+  on the defaults, `resources` beats `size` beats defaults.size, and writable
+  paths are emptyDirs (/tmp always, plus `writable:`) added before `volumes`.
+*/}}
+{{- $hardened := include "infra.hardened" . }}
+{{- $podSC := .podSecurityContext }}
+{{- $sc := .securityContext }}
+{{- if $hardened }}
+{{- $podBase := deepCopy $.Values.defaults.podSecurityContext }}
+{{- /* A service that picks its own uid (pod or container level) keeps its own gid too. */}}
+{{- if or (hasKey (.podSecurityContext | default dict) "runAsUser") (hasKey (.securityContext | default dict) "runAsUser") }}
+{{- $podBase = omit $podBase "runAsUser" "runAsGroup" }}
+{{- end }}
+{{- $podSC = include "infra.overlay" (dict "base" $podBase "over" .podSecurityContext) | fromYaml }}
+{{- $sc = include "infra.overlay" (dict "base" $.Values.defaults.securityContext "over" .securityContext) | fromYaml }}
+{{- end }}
+{{- $resources := .resources }}
+{{- if not $resources }}
+{{- $size := .size }}
+{{- if and (not $size) $hardened }}
+{{- $size = $.Values.defaults.size }}
+{{- end }}
+{{- if $size }}
+{{- $resources = get $.Values.sizes $size }}
+{{- if not $resources }}
+{{- fail (printf "service %s: unknown size %q (one of: %s)" .name $size (keys $.Values.sizes | sortAlpha | join ", ")) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $mounted := dict }}
+{{- range (.volumes | default list) }}
+{{- $_ := set $mounted .mountPath true }}
+{{- end }}
+{{- $writable := dict }}
+{{- if $hardened }}
+{{- $_ := set $writable "/tmp" $.Values.defaults.tmpSize }}
+{{- end }}
+{{- range $p, $sz := (.writable | default dict) }}
+{{- $_ := set $writable $p $sz }}
+{{- end }}
+{{- $vols := list }}
+{{- range $p, $sz := $writable }}
+{{- if and $sz (not (hasKey $mounted $p)) }}
+{{- $vname := regexReplaceAll "[^a-z0-9]+" (lower (trimPrefix "/" $p)) "-" | trunc 63 | trimSuffix "-" }}
+{{- $vols = append $vols (dict "name" $vname "mountPath" $p "emptyDir" (dict "sizeLimit" $sz)) }}
+{{- end }}
+{{- end }}
+{{- $vols = concat $vols (.volumes | default list) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -27,9 +77,9 @@ spec:
         app: {{ $resourceName }}
         build-timestamp: '{{ now | date "20060102150405" }}'
     spec:
-{{- if .podSecurityContext }}
+{{- if $podSC }}
       securityContext:
-{{ toYaml .podSecurityContext | indent 8 }}
+{{ toYaml $podSC | indent 8 }}
 {{- end }}
       imagePullSecrets:
         - name: {{ $.Values.imagePullSecret | default "ghcr-pull" }}
@@ -38,6 +88,11 @@ spec:
 {{- end }}
 {{- if hasKey . "automountServiceAccountToken" }}
       automountServiceAccountToken: {{ .automountServiceAccountToken }}
+{{- else if hasKey . "serviceAccountToken" }}
+      automountServiceAccountToken: {{ .serviceAccountToken }}
+{{- else if and $hardened (not .serviceAccountName) }}
+      {{- /* Default SA has no use for a token; a dedicated serviceAccountName implies the app calls the API. */}}
+      automountServiceAccountToken: false
 {{- end }}
 {{- if .terminationGracePeriodSeconds }}
       terminationGracePeriodSeconds: {{ .terminationGracePeriodSeconds }}
@@ -46,9 +101,9 @@ spec:
       nodeSelector:
 {{ toYaml .nodeSelector | indent 8 }}
 {{- end }}
-{{- if .volumes }}
+{{- if $vols }}
       volumes:
-{{- range .volumes }}
+{{- range $vols }}
         - name: {{ .name }}
 {{- if hasKey . "secret" }}
           secret:
@@ -78,9 +133,9 @@ spec:
 {{- end }}
           image: "{{ .image }}:{{ $tag | default (printf "%s-latest" $.Values.namespace) }}"
           imagePullPolicy: {{ .pullPolicy | default (ternary "IfNotPresent" "Always" (not (empty $tag))) }}
-{{- if .securityContext }}
+{{- if $sc }}
           securityContext:
-{{ toYaml .securityContext | indent 12 }}
+{{ toYaml $sc | indent 12 }}
 {{- end }}
 {{- if .args }}
           args:
@@ -90,9 +145,9 @@ spec:
           env:
 {{ toYaml .env | indent 12 }}
 {{- end }}
-{{- if .volumes }}
+{{- if $vols }}
           volumeMounts:
-{{- range .volumes }}
+{{- range $vols }}
             - name: {{ .name }}
               mountPath: {{ .mountPath }}
 {{- if hasKey . "readOnly" }}
@@ -100,9 +155,9 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if .resources }}
+{{- if $resources }}
           resources:
-{{ toYaml .resources | indent 12 }}
+{{ toYaml $resources | indent 12 }}
 {{- end }}
 {{- if .startupProbe }}
           startupProbe:
