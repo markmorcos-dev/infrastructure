@@ -1,0 +1,25 @@
+# Dependabot: security + version updates. No auto-merge; every PR is reviewed.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # monitoring/caddy.Dockerfile (Caddy build for the monitoring stack)
+  - package-ecosystem: docker
+    directory: /monitoring
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # monitoring/docker-compose.yml images
+  - package-ecosystem: docker-compose
+    directory: /monitoring
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

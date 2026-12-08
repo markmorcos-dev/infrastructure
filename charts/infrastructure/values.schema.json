@@ -65,6 +65,10 @@
       "type": "string",
       "description": "Name of the project"
     },
+    "imageTag": {
+      "type": "string",
+      "description": "Immutable image tag for this release's own ghcr.io images (set by scripts/deploy.sh to <namespace>-<git sha>). Ignored for services that set `tag`."
+    },
     "crons": {
       "type": "array",
       "description": "CronJobs owned by this app, rendered as <namespace>-<name>-cronjob. Keeps schedules in the app's own deployment.yaml instead of raw manifests in k8s/. Typical use: curl-poke an in-cluster service endpoint with a bearer from a secret, where the endpoint does the real work idempotently.",
@@ -211,9 +215,9 @@
           },
           "replicas": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 0,
             "default": 1,
-            "description": "Number of deployment replicas"
+            "description": "Number of deployment replicas (0 scales the service to zero)"
           },
           "terminationGracePeriodSeconds": {
             "type": "integer",
