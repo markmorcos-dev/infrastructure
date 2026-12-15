@@ -27,13 +27,13 @@ data:
     TS=$(date -u +%Y%m%d-%H%M%S)
     echo "[backup] start $TS"
 
-    apk add --no-cache --quiet ca-certificates wget mongodb-tools redis >/dev/null 2>&1 || true
-
-    # MinIO client (static binary) — talks to both R2 and MinIO (both S3).
-    # amd64 build: the job is pinned to the m720q (see nodeSelector).
-    MC="${MC:-/tmp/mc}"
-    wget -qO "$MC" https://dl.min.io/client/mc/release/linux-amd64/mc
-    chmod +x "$MC"
+    # No `|| true`: a missing tool must fail the run here, not halfway through.
+    # MinIO client comes from Alpine's minio-client package (binary: mcli) —
+    # talks to both R2 and MinIO (both S3). dl.min.io no longer serves the mc
+    # binary (HTTP 410 Gone), which silently broke every nightly run.
+    echo "[backup] installing tools…"
+    apk add --no-cache --quiet ca-certificates minio-client mongodb-tools redis
+    MC="${MC:-mcli}"
     "$MC" alias set r2  "$R2_ENDPOINT"    "$R2_ACCESS_KEY"    "$R2_SECRET_KEY"  >/dev/null
     "$MC" alias set src "$MINIO_ENDPOINT" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY" >/dev/null
 
@@ -41,7 +41,10 @@ data:
     #    portable (no owner/privs), gzipped, uploaded timestamped.
     echo "[backup] pg_dump…"
     # --clean --if-exists so the dump can be replayed over the live DB on restore.
-    pg_dump --clean --if-exists --no-owner --no-privileges "$DATABASE_URL" | gzip -9 > /tmp/db.sql.gz
+    # Dump to a file first (not a pipe): in `pg_dump | gzip` a failed dump is
+    # masked by gzip's success and an empty archive gets uploaded.
+    pg_dump --clean --if-exists --no-owner --no-privileges "$DATABASE_URL" > /tmp/db.sql
+    gzip -9f /tmp/db.sql
     "$MC" cp /tmp/db.sql.gz "r2/$R2_BUCKET/postgres/infrastructure-$TS.sql.gz"
     echo "[backup] postgres -> r2/$R2_BUCKET/postgres/infrastructure-$TS.sql.gz ($(wc -c </tmp/db.sql.gz) bytes)"
 

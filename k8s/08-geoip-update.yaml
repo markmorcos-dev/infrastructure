@@ -27,17 +27,17 @@ spec:
               args:
                 - |
                   set -eu
-                  apk add --no-cache curl tar >/dev/null
+                  # mc from Alpine's minio-client package (binary: mcli);
+                  # dl.min.io no longer serves the mc binary (HTTP 410 Gone).
+                  apk add --no-cache curl tar minio-client >/dev/null
                   echo "downloading GeoLite2-Country…"
                   curl -sfSL "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-Country&license_key=${MAXMIND_LICENSE_KEY}&suffix=tar.gz" -o /tmp/db.tgz
                   mkdir -p /tmp/x && tar -xzf /tmp/db.tgz -C /tmp/x
                   MMDB="$(find /tmp/x -name GeoLite2-Country.mmdb | head -1)"
                   test -n "$MMDB"
-                  curl -sfSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc
-                  chmod +x /usr/local/bin/mc
-                  mc alias set m "http://${S3_ENDPOINT}" "${S3_ACCESS_KEY}" "${S3_SECRET_KEY}" >/dev/null
-                  mc mb --ignore-existing m/geoip >/dev/null
-                  mc cp "$MMDB" m/geoip/GeoLite2-Country.mmdb
+                  mcli alias set m "http://${S3_ENDPOINT}" "${S3_ACCESS_KEY}" "${S3_SECRET_KEY}" >/dev/null
+                  mcli mb --ignore-existing m/geoip >/dev/null
+                  mcli cp "$MMDB" m/geoip/GeoLite2-Country.mmdb
                   echo "geoip bucket updated"
               env:
                 - name: MAXMIND_LICENSE_KEY
