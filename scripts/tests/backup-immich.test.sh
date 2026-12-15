@@ -151,6 +151,12 @@ check "a failed pg_dump fails the job" test "$CODE" -ne 0
 check "  and no partial dump is uploaded" bash -c '! grep -q "postgres/infrastructure-" "$1" 2>/dev/null' _ "$WORK/state/rclone"
 teardown
 
+echo "# unit: backup role"
+check "header says to use a read-all role, not the admin app's secret" \
+  bash -c 'grep -q "IN ROLE pg_read_all_data" "$1" && ! grep -q "copied from the admin namespace (pg source)" "$1"' _ "$BACKUP"
+check "DATABASE_URL still comes from database-secrets" \
+  test "$(jq -r "$pod | .containers[0].env[] | select(.name==\"DATABASE_URL\") | .valueFrom.secretKeyRef | \"\(.name)/\(.key)\"" <<<"$B")" = "database-secrets/DATABASE_URL"
+
 # one database failing must not cost the others (or MinIO/Mongo/Immich) their backup
 setup; printf '#!/bin/sh\ncase "$*" in */naharda*) echo partial; exit 1;; esac\necho "-- dump"\n' > "$WORK/bin/pg_dump"; run
 check "a failed database fails the job" test "$CODE" -ne 0

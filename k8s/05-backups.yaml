@@ -5,8 +5,12 @@
 # straight from the m720q's disk, so the job is pinned to that node.
 #
 # Secrets it needs in this namespace:
-#   database-secrets/DATABASE_URL  — copied from the admin namespace (pg source);
-#     its role must be able to read every database (the postgres superuser does)
+#   database-secrets/DATABASE_URL  — YOU create it: NOT the admin app's copy
+#     (each app owns its database, so the admin role gets "permission denied"
+#     on the others). A read-only role that can read every database instead:
+#       sudo -u postgres psql -c "CREATE ROLE backup_user LOGIN PASSWORD '<pw>' IN ROLE pg_read_all_data;"
+#       kubectl -n backups create secret generic database-secrets --from-literal=DATABASE_URL=\
+#         'postgresql://backup_user:<pw>@postgres.data.svc.cluster.local:5432/postgres'
 #   cms-secrets/{S3_ACCESS_KEY,S3_SECRET_KEY} — copied from admin (minio source)
 #   backup-r2/{R2_ENDPOINT,R2_BUCKET,R2_ACCESS_KEY,R2_SECRET_KEY} — YOU create
 #     it from a Cloudflare R2 bucket + S3 API token (see runbook).
