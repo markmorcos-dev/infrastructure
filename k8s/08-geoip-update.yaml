@@ -27,17 +27,20 @@ spec:
               args:
                 - |
                   set -eu
-                  # mc from Alpine's minio-client package (binary: mcli);
-                  # dl.min.io no longer serves the mc binary (HTTP 410 Gone).
-                  apk add --no-cache curl tar minio-client >/dev/null
+                  # rclone (Alpine package) uploads to MinIO; MinIO's own mc
+                  # client is no longer distributed (dl.min.io: HTTP 410).
+                  apk add --no-cache curl tar rclone >/dev/null
                   echo "downloading GeoLite2-Country…"
                   curl -sfSL "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-Country&license_key=${MAXMIND_LICENSE_KEY}&suffix=tar.gz" -o /tmp/db.tgz
                   mkdir -p /tmp/x && tar -xzf /tmp/db.tgz -C /tmp/x
                   MMDB="$(find /tmp/x -name GeoLite2-Country.mmdb | head -1)"
                   test -n "$MMDB"
-                  mcli alias set m "http://${S3_ENDPOINT}" "${S3_ACCESS_KEY}" "${S3_SECRET_KEY}" >/dev/null
-                  mcli mb --ignore-existing m/geoip >/dev/null
-                  mcli cp "$MMDB" m/geoip/GeoLite2-Country.mmdb
+                  export RCLONE_CONFIG_M_TYPE=s3 RCLONE_CONFIG_M_PROVIDER=Minio \
+                    RCLONE_CONFIG_M_ENDPOINT="http://${S3_ENDPOINT}" \
+                    RCLONE_CONFIG_M_ACCESS_KEY_ID="${S3_ACCESS_KEY}" \
+                    RCLONE_CONFIG_M_SECRET_ACCESS_KEY="${S3_SECRET_KEY}"
+                  rclone mkdir m:geoip
+                  rclone copyto "$MMDB" m:geoip/GeoLite2-Country.mmdb
                   echo "geoip bucket updated"
               env:
                 - name: MAXMIND_LICENSE_KEY

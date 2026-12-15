@@ -28,14 +28,23 @@ data:
     echo "[backup] start $TS"
 
     # No `|| true`: a missing tool must fail the run here, not halfway through.
-    # MinIO client comes from Alpine's minio-client package (binary: mcli) —
-    # talks to both R2 and MinIO (both S3). dl.min.io no longer serves the mc
-    # binary (HTTP 410 Gone), which silently broke every nightly run.
+    # rclone (Alpine package, actively maintained) talks to both R2 and MinIO
+    # (both S3). Not MinIO's mc: dl.min.io stopped serving it (HTTP 410) and
+    # the community client is no longer maintained.
     echo "[backup] installing tools…"
-    apk add --no-cache --quiet ca-certificates minio-client mongodb-tools redis
-    MC="${MC:-mcli}"
-    "$MC" alias set r2  "$R2_ENDPOINT"    "$R2_ACCESS_KEY"    "$R2_SECRET_KEY"  >/dev/null
-    "$MC" alias set src "$MINIO_ENDPOINT" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY" >/dev/null
+    apk add --no-cache --quiet ca-certificates rclone mongodb-tools redis
+
+    # Two rclone remotes, configured from the existing secrets via env vars
+    # (no config file): r2: = Cloudflare R2, src: = in-cluster MinIO.
+    export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare \
+      RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT" RCLONE_CONFIG_R2_REGION=auto \
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY" \
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_KEY" \
+      RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+    export RCLONE_CONFIG_SRC_TYPE=s3 RCLONE_CONFIG_SRC_PROVIDER=Minio \
+      RCLONE_CONFIG_SRC_ENDPOINT="$MINIO_ENDPOINT" \
+      RCLONE_CONFIG_SRC_ACCESS_KEY_ID="$MINIO_ACCESS_KEY" \
+      RCLONE_CONFIG_SRC_SECRET_ACCESS_KEY="$MINIO_SECRET_KEY"
 
     # 1) Postgres: logical dump of the whole infrastructure DB (all schemas),
     #    portable (no owner/privs), gzipped, uploaded timestamped.
@@ -45,12 +54,12 @@ data:
     # masked by gzip's success and an empty archive gets uploaded.
     pg_dump --clean --if-exists --no-owner --no-privileges "$DATABASE_URL" > /tmp/db.sql
     gzip -9f /tmp/db.sql
-    "$MC" cp /tmp/db.sql.gz "r2/$R2_BUCKET/postgres/infrastructure-$TS.sql.gz"
+    rclone copyto /tmp/db.sql.gz "r2:$R2_BUCKET/postgres/infrastructure-$TS.sql.gz"
     echo "[backup] postgres -> r2/$R2_BUCKET/postgres/infrastructure-$TS.sql.gz ($(wc -c </tmp/db.sql.gz) bytes)"
 
-    # 2) MinIO: mirror ALL buckets (no --remove, so deletions are kept).
+    # 2) MinIO: copy ALL buckets. `copy`, never `sync`: deletions are kept.
     echo "[backup] minio mirror (all buckets)…"
-    "$MC" mirror --overwrite "src" "r2/$R2_BUCKET/minio"
+    rclone copy "src:" "r2:$R2_BUCKET/minio"
 
     # 3) Mongo: one gzipped archive per MONGO_URI_* env var.
     for v in $(env | sed -n 's/^\(MONGO_URI_[A-Z0-9_]*\)=.*/\1/p'); do
@@ -58,7 +67,7 @@ data:
       uri=$(printenv "$v")
       echo "[backup] mongodump $name…"
       mongodump --uri="$uri" --archive --gzip > "/tmp/mongo-$name.gz"
-      "$MC" cp "/tmp/mongo-$name.gz" "r2/$R2_BUCKET/mongo/$name-$TS.archive.gz"
+      rclone copyto "/tmp/mongo-$name.gz" "r2:$R2_BUCKET/mongo/$name-$TS.archive.gz"
       echo "[backup] mongo -> r2/$R2_BUCKET/mongo/$name-$TS.archive.gz ($(wc -c < /tmp/mongo-$name.gz) bytes)"
     done
 
@@ -69,7 +78,7 @@ data:
       echo "[backup] redis $name…"
       if redis-cli -u "$url" --rdb "/tmp/redis-$name.rdb" >/dev/null 2>&1 && [ -s "/tmp/redis-$name.rdb" ]; then
         gzip -9 "/tmp/redis-$name.rdb"
-        "$MC" cp "/tmp/redis-$name.rdb.gz" "r2/$R2_BUCKET/redis/$name-$TS.rdb.gz"
+        rclone copyto "/tmp/redis-$name.rdb.gz" "r2:$R2_BUCKET/redis/$name-$TS.rdb.gz"
         echo "[backup] redis -> r2/$R2_BUCKET/redis/$name-$TS.rdb.gz"
       else
         echo "[backup] redis $name skipped (non-fatal; it's cache)"
@@ -80,14 +89,14 @@ data:
     #    disk. Originals (upload/, plus library/ when Immich's storage template
     #    is on), profile pictures, and backups/ (Immich's own nightly DB dumps,
     #    which hold albums, people, descriptions). thumbs/ and encoded-video/ are
-    #    rebuilt by Immich, so they are skipped. No --remove: a photo deleted in
-    #    Immich stays in R2. Last on purpose, so it can't block the DB backups.
+    #    rebuilt by Immich, so they are skipped. `copy`, never `sync`: a photo
+    #    deleted in Immich stays in R2. Last on purpose, so it can't block the DB backups.
     IMMICH_SRC="${IMMICH_SRC:-/immich}"
     if [ -d "$IMMICH_SRC" ]; then
       for d in upload library profile backups; do
         [ -d "$IMMICH_SRC/$d" ] || continue
         echo "[backup] immich mirror $d…"
-        "$MC" mirror --overwrite "$IMMICH_SRC/$d" "r2/$R2_BUCKET/immich/$d"
+        rclone copy "$IMMICH_SRC/$d" "r2:$R2_BUCKET/immich/$d"
       done
     else
       echo "[backup] immich: $IMMICH_SRC not mounted — FAILING so it gets noticed" >&2
