@@ -29,7 +29,7 @@ check() { # name, then a command that must succeed
 }
 
 echo "# unit: CronJob"
-check "pinned to m720q (the disk + the amd64 mc build)" \
+check "pinned to m720q (the Immich library is on its disk)" \
   test "$(jq -r "$pod | .nodeSelector[\"kubernetes.io/hostname\"]" <<<"$B")" = m720q
 check "immich library mounted read-only at /immich" \
   test "$(jq -r "$pod | .containers[0].volumeMounts[] | select(.name==\"immich\") | \"\(.mountPath) \(.readOnly)\"" <<<"$B")" = "/immich true"
@@ -47,8 +47,16 @@ check "immich step runs after every database step" bash -c '
   for k in pg_dump "mirror --overwrite \"src\"" mongodump redis-cli; do
     n=$(grep -nF -- "$k" <<<"$s" | tail -1 | cut -d: -f1); [ "$n" -lt "$i" ] || exit 1
   done' _ "$SCRIPT_TEXT"
-check "no hard-coded /tmp/mc left (all calls go through \$MC)" \
-  bash -c '[ "$(grep -c "/tmp/mc" <<<"$1")" -eq 1 ]' _ "$SCRIPT_TEXT"
+check "no hard-coded mc path left (all calls go through \$MC)" \
+  bash -c '! grep -v "^[[:space:]]*#" <<<"$1" | grep -Eq "/tmp/mc|(^|[[:space:]])mc[[:space:]]"' _ "$SCRIPT_TEXT"
+check "never downloads mc from dl.min.io (it answers 410 Gone)" \
+  bash -c '! grep -v "^[[:space:]]*#" <<<"$1" | grep -q "dl.min.io"' _ "$SCRIPT_TEXT"
+check "mc comes from the minio-client apk package (binary: mcli)" \
+  bash -c 'grep -q "^[[:space:]]*apk add.* minio-client" <<<"$1" && grep -q "MC=\"\${MC:-mcli}\"" <<<"$1"' _ "$SCRIPT_TEXT"
+check "a failed tool install is not swallowed (no || true on apk)" \
+  bash -c '! grep "^[[:space:]]*apk add" <<<"$1" | grep -q "|| true"' _ "$SCRIPT_TEXT"
+check "pg_dump is not piped (a pipe would hide a failed dump)" \
+  bash -c '! grep "^[[:space:]]*pg_dump" <<<"$1" | grep -q "|"' _ "$SCRIPT_TEXT"
 
 echo "# integration: same directory as Immich"
 srv_lib=$(jq -r '.[] | select(.kind=="Deployment" and .metadata.name=="immich-server")
@@ -62,7 +70,7 @@ echo "# integration: backup.sh end to end"
 setup() {
   WORK=$(mktemp -d); mkdir -p "$WORK/bin" "$WORK/state"
   printf '%s\n' "$SCRIPT_TEXT" > "$WORK/backup.sh"
-  for t in wget apk; do printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$t"; done
+  for t in apk; do printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$t"; done
   printf '#!/bin/sh\necho "-- dump"\n' > "$WORK/bin/pg_dump"
   printf '#!/bin/sh\necho mongo-archive\n' > "$WORK/bin/mongodump"
   printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/redis-cli"           # cache: skipped
@@ -105,6 +113,16 @@ teardown
 
 setup; printf '#!/bin/sh\necho "$*" >> %s/state/mc\ncase "$*" in *immich/upload*) exit 1;; esac\n' "$WORK" > "$WORK/bin/mc"; run
 check "a failed upload mirror fails the job (no silent gaps)" test "$CODE" -ne 0
+teardown
+
+setup; printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/apk"; run
+check "a failed tool install fails the job" test "$CODE" -ne 0
+check "  before anything is uploaded" test ! -s "$WORK/state/mc"
+teardown
+
+setup; printf '#!/bin/sh\necho partial\nexit 1\n' > "$WORK/bin/pg_dump"; run
+check "a failed pg_dump fails the job" test "$CODE" -ne 0
+check "  and no partial dump is uploaded" bash -c '! grep -q "postgres/infrastructure-" "$1" 2>/dev/null' _ "$WORK/state/mc"
 teardown
 
 echo
