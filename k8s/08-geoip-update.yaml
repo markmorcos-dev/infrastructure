@@ -35,6 +35,7 @@ spec:
                   mkdir -p /tmp/x && tar -xzf /tmp/db.tgz -C /tmp/x
                   MMDB="$(find /tmp/x -name GeoLite2-Country.mmdb | head -1)"
                   test -n "$MMDB"
+                  export RCLONE_CONFIG=/dev/null  # env-only remote; no "config not found" notice
                   export RCLONE_CONFIG_M_TYPE=s3 RCLONE_CONFIG_M_PROVIDER=Minio \
                     RCLONE_CONFIG_M_ENDPOINT="http://${S3_ENDPOINT}" \
                     RCLONE_CONFIG_M_ACCESS_KEY_ID="${S3_ACCESS_KEY}" \

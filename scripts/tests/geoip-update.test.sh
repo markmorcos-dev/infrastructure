@@ -48,7 +48,7 @@ T
   cat > "$WORK/bin/rclone" <<M
 #!/bin/sh
 echo "\$*" >> "$WORK/state/rclone"
-env | grep '^RCLONE_CONFIG_' | sort > "$WORK/state/env"
+env | grep '^RCLONE_CONFIG' | sort > "$WORK/state/env"
 M
   chmod +x "$WORK"/bin/*
 }
@@ -63,6 +63,7 @@ check "full run succeeds" test "$CODE" -eq 0
 check "creates the geoip bucket if missing" grep -qx "mkdir m:geoip" "$WORK/state/rclone"
 check "uploads the mmdb to the geoip bucket" \
   grep -q "^copyto /tmp/x/.*/GeoLite2-Country.mmdb m:geoip/GeoLite2-Country.mmdb$" "$WORK/state/rclone"
+check "no rclone config-file notice (RCLONE_CONFIG=/dev/null)" grep -qx "RCLONE_CONFIG=/dev/null" "$WORK/state/env"
 check "m: remote is in-cluster MinIO from cms-secrets" bash -c '
   for kv in TYPE=s3 PROVIDER=Minio ENDPOINT=http://minio:9000 ACCESS_KEY_ID=a SECRET_ACCESS_KEY=s; do
     grep -qx "RCLONE_CONFIG_M_$kv" "$1" || exit 1; done' _ "$WORK/state/env"

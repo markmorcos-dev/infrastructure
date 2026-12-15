@@ -2,7 +2,7 @@
 # Tests for the Immich part of the nightly R2 backup (k8s/05-backups.yaml).
 #   unit:        each rule on the CronJob/script in isolation
 #   integration: backup.sh (taken from the ConfigMap) runs end to end against
-#                fake rclone / pg_dump / mongodump / redis-cli and a fake Immich
+#                fake rclone / psql / pg_dump / pg_dumpall / mongodump / redis-cli and a fake Immich
 #                library, and reads the same dir Immich writes to
 # Run: bash scripts/tests/backup-immich.test.sh   (needs python3 + PyYAML, jq)
 set -uo pipefail
@@ -59,7 +59,11 @@ check "no rclone config file needed (remotes come from env)" \
 check "a failed tool install is not swallowed (no || true on apk)" \
   bash -c '! grep "^[[:space:]]*apk add" <<<"$1" | grep -q "|| true"' _ "$SCRIPT_TEXT"
 check "pg_dump is not piped (a pipe would hide a failed dump)" \
-  bash -c '! grep "^[[:space:]]*pg_dump" <<<"$1" | grep -q "|"' _ "$SCRIPT_TEXT"
+  bash -c '! grep -E "^[[:space:]]*(if )?pg_dump" <<<"$1" | grep -q "|"' _ "$SCRIPT_TEXT"
+check "lists every database from pg_database (not just DATABASE_URL's)" \
+  bash -c 'grep -q "FROM pg_database WHERE datallowconn AND NOT datistemplate" <<<"$1"' _ "$SCRIPT_TEXT"
+check "dumps roles without their passwords" \
+  bash -c 'grep -q "pg_dumpall --globals-only --no-role-passwords" <<<"$1"' _ "$SCRIPT_TEXT"
 
 echo "# integration: same directory as Immich"
 srv_lib=$(jq -r '.[] | select(.kind=="Deployment" and .metadata.name=="immich-server")
@@ -74,24 +78,26 @@ setup() {
   WORK=$(mktemp -d); mkdir -p "$WORK/bin" "$WORK/state"
   printf '%s\n' "$SCRIPT_TEXT" > "$WORK/backup.sh"
   for t in apk; do printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$t"; done
-  printf '#!/bin/sh\necho "-- dump"\n' > "$WORK/bin/pg_dump"
+  printf '#!/bin/sh\necho "$*" >> %s/state/pg_dump\necho "-- dump"\n' "$WORK" > "$WORK/bin/pg_dump"
+  printf '#!/bin/sh\necho "-- roles"\n' > "$WORK/bin/pg_dumpall"
+  printf '#!/bin/sh\nprintf "infrastructure\\nnaharda\\nzitadel\\n"\n' > "$WORK/bin/psql"
   printf '#!/bin/sh\necho mongo-archive\n' > "$WORK/bin/mongodump"
   printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/redis-cli"           # cache: skipped
   # fake rclone: log each call, and the env remotes it was given
   cat > "$WORK/bin/rclone" <<M
 #!/bin/sh
 echo "\$*" >> "$WORK/state/rclone"
-env | grep '^RCLONE_CONFIG_' | sort > "$WORK/state/env"
+env | grep '^RCLONE_CONFIG' | sort > "$WORK/state/env"
 M
   chmod +x "$WORK"/bin/*
   # Immich's UPLOAD_LOCATION layout
   L="$WORK/library"; mkdir -p "$L/upload/u1/ab" "$L/backups" "$L/thumbs/u1" "$L/encoded-video/u1" "$L/profile/u1"
   echo jpg > "$L/upload/u1/ab/IMG_1.jpg"; echo sql > "$L/backups/immich-db-backup.sql.gz"
 }
-teardown() { rm -rf "$WORK"; }
+teardown() { rm -rf "$WORK" /tmp/globals.sql.gz /tmp/pg-*.sql /tmp/pg-*.sql.gz; }
 run() { # extra env...
   OUT=$(env PATH="$WORK/bin:$PATH" IMMICH_SRC="$WORK/library" \
-        DATABASE_URL=postgres://x MINIO_ENDPOINT=http://m MINIO_ACCESS_KEY=a MINIO_SECRET_KEY=s \
+        DATABASE_URL='postgres://u:p@h:5432/infrastructure?sslmode=disable' MINIO_ENDPOINT=http://m MINIO_ACCESS_KEY=a MINIO_SECRET_KEY=s \
         R2_ENDPOINT=https://r2 R2_BUCKET=bk R2_ACCESS_KEY=a R2_SECRET_KEY=s MONGO_URI_GAMES=mongodb://g \
         "$@" sh "$WORK/backup.sh" 2>&1); CODE=$?
 }
@@ -106,6 +112,13 @@ check "skips missing library/ (storage template off)" bash -c '! grep -q "immich
 check "skips thumbs/ and encoded-video/ (regenerable)" bash -c '! grep -Eq "thumbs|encoded-video" "$1"' _ "$WORK/state/rclone"
 check "databases were still backed up" grep -q "postgres/infrastructure-" "$WORK/state/rclone"
 check "copies every MinIO bucket" grep -qx "copy src: r2:bk/minio" "$WORK/state/rclone"
+for db in infrastructure naharda zitadel; do
+  check "uploads a dump of every database ($db)" grep -q "^copyto /tmp/pg-$db.sql.gz r2:bk/postgres/$db-.*\.sql\.gz$" "$WORK/state/rclone"
+done
+check "uploads the roles (_globals)" grep -q "^copyto /tmp/globals.sql.gz r2:bk/postgres/_globals-.*\.sql\.gz$" "$WORK/state/rclone"
+check "dumps each database on DATABASE_URL's server (only the db swapped)" \
+  grep -q "postgres://u:p@h:5432/naharda?sslmode=disable$" "$WORK/state/pg_dump"
+check "no rclone config-file notice (RCLONE_CONFIG=/dev/null)" grep -qx "RCLONE_CONFIG=/dev/null" "$WORK/state/env"
 check "uploads each mongo archive" grep -q "^copyto /tmp/mongo-games.gz r2:bk/mongo/games-.*\.archive\.gz$" "$WORK/state/rclone"
 check "r2: remote is Cloudflare R2 from the backup-r2 secret" bash -c '
   for kv in TYPE=s3 PROVIDER=Cloudflare ENDPOINT=https://r2 REGION=auto ACCESS_KEY_ID=a SECRET_ACCESS_KEY=s; do
@@ -136,6 +149,19 @@ teardown
 setup; printf '#!/bin/sh\necho partial\nexit 1\n' > "$WORK/bin/pg_dump"; run
 check "a failed pg_dump fails the job" test "$CODE" -ne 0
 check "  and no partial dump is uploaded" bash -c '! grep -q "postgres/infrastructure-" "$1" 2>/dev/null' _ "$WORK/state/rclone"
+teardown
+
+# one database failing must not cost the others (or MinIO/Mongo/Immich) their backup
+setup; printf '#!/bin/sh\ncase "$*" in */naharda*) echo partial; exit 1;; esac\necho "-- dump"\n' > "$WORK/bin/pg_dump"; run
+check "a failed database fails the job" test "$CODE" -ne 0
+check "  and names it" bash -c 'grep -q "FAILED: postgres:naharda" <<<"$1"' _ "$OUT"
+check "  but the other databases are still uploaded" bash -c 'grep -q "postgres/infrastructure-" "$1" && grep -q "postgres/zitadel-" "$1"' _ "$WORK/state/rclone"
+check "  and so are MinIO and Immich" bash -c 'grep -qx "copy src: r2:bk/minio" "$1" && grep -q "immich/upload" "$1"' _ "$WORK/state/rclone"
+check "  and its partial dump is not uploaded" bash -c '! grep -q "postgres/naharda-" "$1"' _ "$WORK/state/rclone"
+teardown
+
+setup; printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/psql"; run
+check "an empty database list fails the job" test "$CODE" -ne 0
 teardown
 
 echo
